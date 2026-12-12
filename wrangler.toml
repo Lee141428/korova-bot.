@@ -1,0 +1,8 @@
+name = "korova-bot"
+main = "worker.js"
+compatibility_date = "2024-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "korova_db"
+database_id = "5135c7bb-da84-49ad-93cc-57e395c22ebb"
