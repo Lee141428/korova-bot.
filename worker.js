@@ -181,6 +181,18 @@ export default {
           return new Response("OK");
         }
 
+        // --- СОТРУДНИКИ ---
+if (text === "👥 Сотрудники" && (user.roles.includes("Управляющий") || user.roles.includes("Админ"))) {
+  const pending = await env.DB.prepare("SELECT * FROM users WHERE is_confirmed = 0").all();
+  if (pending.results.length === 0) {
+    await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Нет новых заявок на подтверждение." });
+  } else {
+    const keyboard = pending.results.map(u => [{ text: u.name, callback_data: `approve_${u.tg_id}` }]);
+    await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Выберите сотрудника для назначения ролей:", reply_markup: { inline_keyboard: keyboard } });
+  }
+  return new Response("OK");
+}
+
         if (text === "🎭 Мероприятия" && (user.roles.includes("Управляющий") || user.roles.includes("Админ"))) {
           await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Управление мероприятиями:", reply_markup: eventsMenu() });
           return new Response("OK");
