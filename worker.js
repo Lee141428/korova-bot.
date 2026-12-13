@@ -106,6 +106,43 @@ export default {
             await callTelegram(token, "sendMessage", { chat_id: chatId, text: "✅ Программа добавлена!", reply_markup: eventsMenu() });
             return new Response("OK");
           }
+
+          // Сбор данных гостя
+          if (user.state === "add_guest_name") {
+            await env.DB.prepare("UPDATE users SET state = 'add_guest_age' WHERE tg_id = ?").bind(userId).run();
+            await env.DB.prepare("UPDATE users SET name = ? WHERE tg_id = ?").bind(text, userId).run(); // временно сохраняем имя гостя в name пользователя
+            await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Введите возраст ребенка (например, 7):", reply_markup: cancelMenu() });
+            return new Response("OK");
+          }
+          if (user.state === "add_guest_age") {
+            await env.DB.prepare("UPDATE users SET state = 'add_guest_date' WHERE tg_id = ?").bind(userId).run();
+            // создаем черновик мероприятия
+            await env.DB.prepare("INSERT INTO events (child_name, child_age) VALUES (?, ?)").bind(user.name, parseInt(text)).run();
+            await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Введите дату (например, 15.12 или 2026-12-15):", reply_markup: cancelMenu() });
+            return new Response("OK");
+          }
+          if (user.state === "add_guest_date") {
+            await env.DB.prepare("UPDATE users SET state = 'add_guest_time' WHERE tg_id = ?").bind(userId).run();
+            const ev = await env.DB.prepare("SELECT id FROM events ORDER BY id DESC LIMIT 1").first();
+            await env.DB.prepare("UPDATE events SET date = ? WHERE id = ?").bind(text, ev.id).run();
+            await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Введите время (например, 12:00):", reply_markup: cancelMenu() });
+            return new Response("OK");
+          }
+          if (user.state === "add_guest_time") {
+            await env.DB.prepare("UPDATE users SET state = NULL WHERE tg_id = ?").bind(userId).run();
+            const ev = await env.DB.prepare("SELECT id FROM events ORDER BY id DESC LIMIT 1").first();
+            await env.DB.prepare("UPDATE events SET time_start = ? WHERE id = ?").bind(text, ev.id).run();
+            
+            // Показываем список программ для выбора
+            const progs = await env.DB.prepare("SELECT * FROM programs").all();
+            if (progs.results.length === 0) {
+              await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Нет созданных программ. Сначала добавьте программу.", reply_markup: eventsMenu() });
+            } else {
+              const kb = progs.results.map(p => [{ text: p.name, callback_data: `setprog_${ev.id}_${p.id}` }]);
+              await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Выберите программу для гостя:", reply_markup: { inline_keyboard: kb } });
+            }
+            return new Response("OK");
+          }
         }
 
         if (text === "↩️ В меню") {
@@ -121,6 +158,12 @@ export default {
         if (text === "➕ Добавить программу") {
           await env.DB.prepare("UPDATE users SET state = 'add_prog_name' WHERE tg_id = ?").bind(userId).run();
           await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Введите название программы:", reply_markup: cancelMenu() });
+          return new Response("OK");
+        }
+
+        if (text === "➕ Добавить гостя") {
+          await env.DB.prepare("UPDATE users SET state = 'add_guest_name' WHERE tg_id = ?").bind(userId).run();
+          await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Введите имя ребенка (например, Арюна):", reply_markup: cancelMenu() });
           return new Response("OK");
         }
 
@@ -158,6 +201,18 @@ export default {
           await callTelegram(token, "editMessageText", { chat_id: chatId, message_id: cb.message.message_id, text: `✅ Роль: ${role}` });
           await callTelegram(token, "sendMessage", { chat_id: targetId, text: `🎉 Роль: ${role}`, reply_markup: mainMenu(role) });
         }
+
+        if (data.startsWith("setprog_")) {
+          const parts = data.split("_");
+          const eventId = parseInt(parts[1]);
+          const progId = parseInt(parts[2]);
+          await env.DB.prepare("UPDATE events SET program_id = ? WHERE id = ?").bind(progId, eventId).run();
+          
+          const prog = await env.DB.prepare("SELECT name FROM programs WHERE id = ?").bind(progId).first();
+          await callTelegram(token, "editMessageText", { chat_id: chatId, message_id: cb.message.message_id, text: `✅ Гость добавлен на программу: ${prog.name}` });
+          await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Возврат в меню.", reply_markup: eventsMenu() });
+        }
+
         await callTelegram(token, "answerCallbackQuery", { callback_query_id: cb.id });
       }
       return new Response("OK");
