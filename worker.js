@@ -9,7 +9,6 @@ async function callTelegram(token, method, payload) {
   return res.json();
 }
 
-// Функция для меню (принимает строку ролей)
 function mainMenu(rolesStr) {
   const roles = rolesStr ? rolesStr.split(',') : [];
   let rows = [];
@@ -64,6 +63,15 @@ export default {
 
         let user = await env.DB.prepare("SELECT * FROM users WHERE tg_id = ?").bind(userId).first();
 
+        if (user && user.state && user.state.startsWith("set_roles_")) {
+             const targetId = parseInt(user.state.split("_")[2]);
+             const rolesText = text;
+             await env.DB.prepare("UPDATE users SET roles = ?, is_confirmed = 1, state = NULL WHERE tg_id = ?").bind(rolesText, targetId).run();
+             await callTelegram(token, "sendMessage", { chat_id: userId, text: `✅ Сотрудник подтвержден с ролями: ${rolesText}`, reply_markup: mainMenu(user.roles) });
+             await callTelegram(token, "sendMessage", { chat_id: targetId, text: `🎉 Ваша заявка одобрена! Ваши роли: ${rolesText}. Нажмите /start.` });
+             return new Response("OK");
+        }
+
         if (text === "/start") {
           await env.DB.prepare("UPDATE users SET state = NULL WHERE tg_id = ?").bind(userId).run();
           if (!user) {
@@ -98,9 +106,7 @@ export default {
           return new Response("OK");
         }
 
-        // --- СОСТОЯНИЯ ВВОДА ---
         if (user.state) {
-          // Добавление программы
           if (user.state === "add_prog_name") {
             await env.DB.prepare("UPDATE users SET state = 'add_prog_dur' WHERE tg_id = ?").bind(userId).run();
             await env.DB.prepare("INSERT INTO programs (name) VALUES (?)").bind(text).run();
@@ -114,7 +120,6 @@ export default {
             await callTelegram(token, "sendMessage", { chat_id: chatId, text: "✅ Программа добавлена!", reply_markup: eventsMenu() });
             return new Response("OK");
           }
-          // Добавление гостя
           if (user.state === "add_guest_name") {
             await env.DB.prepare("UPDATE users SET state = 'add_guest_age' WHERE tg_id = ?").bind(userId).run();
             await env.DB.prepare("UPDATE users SET name = ? WHERE tg_id = ?").bind(text, userId).run();
@@ -147,7 +152,6 @@ export default {
             }
             return new Response("OK");
           }
-          // Ставки
           if (user.state === "set_rate_role") {
             await env.DB.prepare("UPDATE users SET state = 'set_rate_value' WHERE tg_id = ?").bind(userId).run();
             await env.DB.prepare("UPDATE users SET name = ? WHERE tg_id = ?").bind(text, userId).run();
@@ -160,10 +164,9 @@ export default {
             await callTelegram(token, "sendMessage", { chat_id: chatId, text: `✅ Ставка установлена: ${text} руб/час.`, reply_markup: mainMenu(user.roles) });
             return new Response("OK");
           }
-          // Занятость (дата, время)
           if (user.state === "unavail_date") {
             await env.DB.prepare("UPDATE users SET state = 'unavail_time' WHERE tg_id = ?").bind(userId).run();
-            await env.DB.prepare("UPDATE users SET name = ? WHERE tg_id = ?").bind(text, userId).run(); // временно храним дату
+            await env.DB.prepare("UPDATE users SET name = ? WHERE tg_id = ?").bind(text, userId).run();
             await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Введите время (например, 14:00-18:00 или Весь день):", reply_markup: cancelMenu() });
             return new Response("OK");
           }
@@ -175,23 +178,21 @@ export default {
           }
         }
 
-        // --- МЕНЮ ---
         if (text === "↩️ В меню") {
           await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Главное меню:", reply_markup: mainMenu(user.roles) });
           return new Response("OK");
         }
 
-        // --- СОТРУДНИКИ ---
-if (text === "👥 Сотрудники" && (user.roles.includes("Управляющий") || user.roles.includes("Админ"))) {
-  const pending = await env.DB.prepare("SELECT * FROM users WHERE is_confirmed = 0").all();
-  if (pending.results.length === 0) {
-    await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Нет новых заявок на подтверждение." });
-  } else {
-    const keyboard = pending.results.map(u => [{ text: u.name, callback_data: `approve_${u.tg_id}` }]);
-    await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Выберите сотрудника для назначения ролей:", reply_markup: { inline_keyboard: keyboard } });
-  }
-  return new Response("OK");
-}
+        if (text === "👥 Сотрудники" && (user.roles.includes("Управляющий") || user.roles.includes("Админ"))) {
+          const pending = await env.DB.prepare("SELECT * FROM users WHERE is_confirmed = 0").all();
+          if (pending.results.length === 0) {
+            await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Нет новых заявок на подтверждение." });
+          } else {
+            const keyboard = pending.results.map(u => [{ text: u.name, callback_data: `approve_${u.tg_id}` }]);
+            await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Выберите сотрудника для назначения ролей:", reply_markup: { inline_keyboard: keyboard } });
+          }
+          return new Response("OK");
+        }
 
         if (text === "🎭 Мероприятия" && (user.roles.includes("Управляющий") || user.roles.includes("Админ"))) {
           await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Управление мероприятиями:", reply_markup: eventsMenu() });
@@ -250,11 +251,14 @@ if (text === "👥 Сотрудники" && (user.roles.includes("Управля
           return new Response("OK");
         }
 
-        // --- СМЕНА (Мультироли) ---
         if (text === "⏱ Смена") {
           const openShift = await env.DB.prepare("SELECT * FROM shifts WHERE user_id = ? AND end_time IS NULL").bind(userId).first();
           if (openShift) {
-            await callTelegram(token, "sendMessage", { chat_id: chatId, text: `Вы сейчас на смене как ${openShift.role}.` });
+            await callTelegram(token, "sendMessage", { 
+                chat_id: chatId, 
+                text: `Вы сейчас на смене как ${openShift.role}.`, 
+                reply_markup: { inline_keyboard: [[{ text: "⏹ Закончить смену", callback_data: `endshift_${openShift.id}` }]] }
+            });
           } else {
             const rolesArr = user.roles.split(',');
             if (rolesArr.length === 1) {
@@ -266,10 +270,6 @@ if (text === "👥 Сотрудники" && (user.roles.includes("Управля
             }
           }
           return new Response("OK");
-        }
-
-        if (text === "Закончить смену") { // Заглушка, если нажмут текстом
-          await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Нажмите /start чтобы обновить меню." });
         }
 
         if (text === "💵 Моя ЗП") {
@@ -295,14 +295,12 @@ if (text === "👥 Сотрудники" && (user.roles.includes("Управля
         await callTelegram(token, "sendMessage", { chat_id: chatId, text: "В разработке...", reply_markup: mainMenu(user.roles) });
       }
 
-      // --- ОБРАБОТКА КНОПОК ---
       if (update.callback_query) {
         const cb = update.callback_query;
         const chatId = cb.message.chat.id;
         const data = cb.data;
         const userId = cb.from.id;
 
-        // Назначение программы гостю
         if (data.startsWith("setprog_")) {
           const parts = data.split("_");
           await env.DB.prepare("UPDATE events SET program_id = ? WHERE id = ?").bind(parseInt(parts[2]), parseInt(parts[1])).run();
@@ -310,7 +308,6 @@ if (text === "👥 Сотрудники" && (user.roles.includes("Управля
           await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Гость добавлен!", reply_markup: eventsMenu() });
         }
 
-        // Начало смены с выбором роли
         if (data.startsWith("startshift_")) {
           const role = data.split("_")[1];
           await env.DB.prepare("INSERT INTO shifts (user_id, role, start_time) VALUES (?, ?, ?)").bind(userId, role, new Date().toISOString()).run();
@@ -319,7 +316,14 @@ if (text === "👥 Сотрудники" && (user.roles.includes("Управля
           await callTelegram(token, "sendMessage", { chat_id: chatId, text: `Хорошего дня!`, reply_markup: mainMenu(user.roles) });
         }
 
-        // Распределение
+        if (data.startsWith("endshift_")) {
+          const shiftId = parseInt(data.split("_")[1]);
+          await env.DB.prepare("UPDATE shifts SET end_time = ? WHERE id = ?").bind(new Date().toISOString(), shiftId).run();
+          const user = await env.DB.prepare("SELECT roles FROM users WHERE tg_id = ?").bind(userId).first();
+          await callTelegram(token, "editMessageText", { chat_id: chatId, message_id: cb.message.message_id, text: "✅ Смена завершена. Отдыхайте!" });
+          await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Главное меню:", reply_markup: mainMenu(user.roles) });
+        }
+
         if (data.startsWith("dist_ev_")) {
           const eventId = parseInt(data.split("_")[2]);
           const ev = await env.DB.prepare("SELECT * FROM events WHERE id = ?").bind(eventId).first();
@@ -336,10 +340,7 @@ if (text === "👥 Сотрудники" && (user.roles.includes("Управля
           const parts = data.split("_");
           const eventId = parseInt(parts[2]);
           const reqRole = parts[3];
-          
-          // Ищем всех, у кого в строке ролей есть эта роль
           const staff = await env.DB.prepare("SELECT * FROM users WHERE roles LIKE ?").bind(`%${reqRole}%`).all();
-          
           if (staff.results.length === 0) {
             await callTelegram(token, "sendMessage", { chat_id: chatId, text: `Нет сотрудников с ролью ${reqRole}.` });
           } else {
@@ -353,42 +354,20 @@ if (text === "👥 Сотрудники" && (user.roles.includes("Управля
           const eventId = parseInt(parts[2]);
           const staffId = parseInt(parts[3]);
           const role = parts[4];
-          
           await env.DB.prepare("INSERT INTO assignments (event_id, staff_id, role) VALUES (?, ?, ?)").bind(eventId, staffId, role).run();
-          
           const staffUser = await env.DB.prepare("SELECT name FROM users WHERE tg_id = ?").bind(staffId).first();
           await callTelegram(token, "editMessageText", { chat_id: chatId, message_id: cb.message.message_id, text: `✅ ${role} ${staffUser.name} назначен!` });
           await callTelegram(token, "sendMessage", { chat_id: staffId, text: `🔔 Новая задача в "🎭 Мои задачи".` });
         }
 
-        // Подтверждение сотрудника (выдача ролей)
         if (data.startsWith("approve_")) {
           const targetId = parseInt(data.split("_")[1]);
           await callTelegram(token, "sendMessage", { chat_id: chatId, text: "Напишите роли для сотрудника через запятую (например: Аниматор,Официант):" });
-          // Тут мы временно меняем состояние Управляющего, чтобы он ввел роли
           await env.DB.prepare("UPDATE users SET state = ? WHERE tg_id = ?").bind(`set_roles_${targetId}`, userId).run();
-        }
-
-        if (data.startsWith("setrole_")) {
-          // Больше не используется, так как роли вводятся текстом
         }
 
         await callTelegram(token, "answerCallbackQuery", { callback_query_id: cb.id });
       }
-      
-      // Дополнительная обработка ввода ролей для сотрудника
-      if (update.message && update.message.text && update.message.text.length > 0) {
-         const userId = update.message.from.id;
-         const user = await env.DB.prepare("SELECT * FROM users WHERE tg_id = ?").bind(userId).first();
-         if (user && user.state && user.state.startsWith("set_roles_")) {
-             const targetId = parseInt(user.state.split("_")[2]);
-             const rolesText = update.message.text.trim();
-             await env.DB.prepare("UPDATE users SET roles = ?, is_confirmed = 1, state = NULL WHERE tg_id = ?").bind(rolesText, targetId).run();
-             await callTelegram(env.BOT_TOKEN, "sendMessage", { chat_id: userId, text: `✅ Сотрудник подтвержден с ролями: ${rolesText}`, reply_markup: mainMenu(user.roles) });
-             await callTelegram(env.BOT_TOKEN, "sendMessage", { chat_id: targetId, text: `🎉 Ваша заявка одобрена! Ваши роли: ${rolesText}. Нажмите /start.` });
-         }
-      }
-
       return new Response("OK");
     } catch (err) {
       return new Response("Error: " + err.message, { status: 500 });
